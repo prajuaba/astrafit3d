@@ -1,0 +1,923 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AstraFit 3D — RGB-D Biomechanical Bike Fit Studio</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background-color: #0b0f19; color: #e2e8f0; font-family: Inter, system-ui, -apple-system, sans-serif; }
+    .panel { background: #111827; border: 1px solid #1f2937; border-radius: 0.75rem; }
+    .tab-active { background: #0ea5e9; color: #082f49; font-weight: 600; }
+    .tab-idle { background: #1e293b; color: #94a3b8; }
+    canvas { image-rendering: auto; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+  <!-- Top Telemetry & Hardware Header -->
+  <header class="border-b border-slate-800 bg-slate-950/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 to-emerald-500 flex items-center justify-center font-black text-slate-950 text-sm">3D</div>
+      <div>
+        <h1 class="text-base font-bold tracking-tight text-white leading-tight">AstraFit 3D</h1>
+        <p class="text-[11px] text-slate-400">Orbbec Astra Pro · Metric RGB-D Bike Fitting Studio</p>
+      </div>
+      <span id="simBadge" class="hidden ml-2 px-2 py-0.5 text-[11px] font-semibold rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">SIMULATION MODE</span>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+      <!-- Distance Status Pill -->
+      <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 border border-slate-800">
+        <span id="distDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+        <span class="text-slate-400">Z:</span>
+        <span id="distVal" class="font-mono font-semibold text-white">-- mm</span>
+      </div>
+      <!-- FPS & Drops -->
+      <div class="px-2.5 py-1 rounded-md bg-slate-900 border border-slate-800 font-mono">
+        <span id="fpsVal" class="text-emerald-400 font-semibold">0.0</span> <span class="text-slate-400">FPS</span>
+        <span class="text-slate-600 mx-1">|</span>
+        <span id="lockSummary" class="text-cyan-400">0/6 Locked</span>
+      </div>
+      <!-- Tracking Mode -->
+      <select id="trackingMode" class="bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-xs text-white">
+        <option value="HYBRID_STICKER">Hybrid Sticker (±2-4mm)</option>
+        <option value="MARKERLESS">Markerless Pose</option>
+      </select>
+      <!-- Sticker Color -->
+      <select id="stickerColor" class="bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-xs text-white">
+        <option value="NEON_GREEN">Neon Green</option>
+        <option value="NEON_PINK">Neon Pink</option>
+        <option value="NEON_ORANGE">Neon Orange</option>
+      </select>
+      <!-- Depth Mask Toggle -->
+      <label class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 border border-slate-800 cursor-pointer">
+        <input id="depthMaskToggle" type="checkbox" checked class="accent-cyan-400" />
+        <span class="text-slate-300">Depth Mask</span>
+      </label>
+      <!-- View Toggle -->
+      <button id="toggleDepthView" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">
+        View: RGB
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Workspace Grid -->
+  <main class="flex-1 p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 max-w-[1600px] w-full mx-auto">
+    <!-- Left/Center: Live Viewport + Telemetry Cards -->
+    <section class="lg:col-span-8 flex flex-col gap-3">
+      <!-- Viewport Card -->
+      <div class="panel p-3 flex flex-col gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex items-center gap-2">
+            <span class="font-semibold text-slate-200">Live 3D Sagittal Viewport (640×480)</span>
+            <span id="sideBadge" class="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-semibold uppercase">RIGHT SIDE</span>
+            <span id="ghostBadge" class="hidden px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 font-semibold">GHOST OVERLAY ACTIVE</span>
+          </div>
+          <div id="measureBanner" class="hidden text-amber-300 font-semibold">
+            Click bike point: <span id="measurePrompt" class="underline">Bottom Bracket (BB)</span>
+          </div>
+        </div>
+
+        <div class="relative w-full aspect-[4/3] bg-black rounded-lg overflow-hidden border border-slate-800">
+          <canvas id="liveCanvas" width="640" height="480" class="w-full h-full object-contain cursor-crosshair"></canvas>
+          <!-- Recording Countdown Overlay -->
+          <div id="recOverlay" class="hidden absolute top-3 left-3 bg-rose-600/90 text-white px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-2 shadow-lg">
+            <span class="w-2.5 h-2.5 rounded-full bg-white animate-pulse"></span>
+            <span id="recText">Recording Multi-Rev Pass...</span>
+          </div>
+        </div>
+
+        <!-- Primary Workflow Action Bar -->
+        <div class="flex flex-wrap items-center gap-2 pt-1">
+          <button id="btnRecRight" class="px-3 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs">
+            Record Right Pass
+          </button>
+          <button id="btnRecLeft" class="px-3 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-semibold text-xs">
+            Record Left Pass
+          </button>
+          <select id="recDuration" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-2 text-xs text-slate-200" title="Capture Duration">
+            <option value="15">15 s (Commercial)</option>
+            <option value="20">20 s (Extended)</option>
+            <option value="3">3 s (Quick Test)</option>
+          </select>
+          <button id="btnSaveBaseline" class="px-3 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs">
+            Save Baseline (Ghost)
+          </button>
+          <button id="btnClearBaseline" class="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs">
+            Clear Ghost
+          </button>
+          <button id="btnOptimize" class="px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs ml-auto">
+            Auto-Optimize Fit
+          </button>
+          <button id="btnExportReport" disabled class="px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold text-xs">
+            Export PDF Report
+          </button>
+        </div>
+      </div>
+
+      <!-- Live & Averaged Biomechanical Metric Cards -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div class="panel p-3">
+          <div class="text-[11px] text-slate-400 uppercase">Knee Angle (BDC Target 140–150°)</div>
+          <div class="flex items-baseline gap-2 mt-1">
+            <span id="mKnee" class="text-2xl font-bold font-mono text-white">--°</span>
+            <span id="mKneeSub" class="text-[11px] text-slate-400">live</span>
+          </div>
+        </div>
+        <div class="panel p-3">
+          <div class="text-[11px] text-slate-400 uppercase">Hip Angle (TDC Target 48–58°)</div>
+          <div class="flex items-baseline gap-2 mt-1">
+            <span id="mHip" class="text-2xl font-bold font-mono text-white">--°</span>
+            <span id="mHipSub" class="text-[11px] text-slate-400">live</span>
+          </div>
+        </div>
+        <div class="panel p-3">
+          <div class="text-[11px] text-slate-400 uppercase">Torso Angle (Target 35–45°)</div>
+          <div class="flex items-baseline gap-2 mt-1">
+            <span id="mTorso" class="text-2xl font-bold font-mono text-white">--°</span>
+            <span id="mTorsoDelta" class="text-[11px] text-cyan-400"></span>
+          </div>
+        </div>
+        <div class="panel p-3">
+          <div class="text-[11px] text-slate-400 uppercase">Shoulder / Elbow Flexion</div>
+          <div class="flex items-baseline gap-2 mt-1">
+            <span id="mShoulder" class="text-xl font-bold font-mono text-white">--°</span>
+            <span class="text-slate-500">/</span>
+            <span id="mElbow" class="text-xl font-bold font-mono text-slate-300">--°</span>
+          </div>
+        </div>
+        <div class="panel p-3">
+          <div class="text-[11px] text-slate-400 uppercase">KOPS Fore-Aft (Target ±10mm)</div>
+          <div class="flex items-baseline gap-2 mt-1">
+            <span id="mKops" class="text-xl font-bold font-mono text-white">-- mm</span>
+          </div>
+        </div>
+        <div class="panel p-3">
+          <div class="text-[11px] text-slate-400 uppercase">Lateral Knee Wobble (&lt; 6mm)</div>
+          <div class="flex items-baseline gap-2 mt-1">
+            <span id="mWobble" class="text-xl font-bold font-mono text-white">-- mm</span>
+          </div>
+        </div>
+        <div class="panel p-3 col-span-2 bg-gradient-to-r from-slate-900 to-cyan-950/40">
+          <div class="text-[11px] text-cyan-300 uppercase font-semibold">Dynamic Aero CdA Estimator (35 km/h)</div>
+          <div class="flex items-baseline justify-between mt-1">
+            <span id="mCda" class="text-2xl font-bold font-mono text-cyan-300">0.325 m²</span>
+            <span id="mAeroW" class="text-sm font-mono font-semibold text-emerald-400">0.0 W</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Sidebar: Tabbed Commercial Modules -->
+    <aside class="lg:col-span-4 flex flex-col gap-3">
+      <!-- Tabs -->
+      <div class="grid grid-cols-3 gap-1.5">
+        <button data-tab="intake" class="tab-btn tab-active py-2 rounded-lg text-xs">Intake &amp; Solver</button>
+        <button data-tab="symmetry" class="tab-btn tab-idle py-2 rounded-lg text-xs">Symmetry &amp; Curves</button>
+        <button data-tab="calibrate" class="tab-btn tab-idle py-2 rounded-lg text-xs">Calibrate &amp; Frame</button>
+      </div>
+
+      <!-- TAB 1: Intake, Pain Map, Auto-Optimize & Fatigue-Drift -->
+      <div id="tab-intake" class="tab-panel flex flex-col gap-3">
+        <!-- Rider Profile -->
+        <div class="panel p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300">Rider Profile &amp; Intake</h2>
+            <button id="btnSaveRider" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-cyan-300">Save Rider</button>
+          </div>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <input id="riderName" type="text" value="Alex Rider" placeholder="Rider Name" class="col-span-2 bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-white" />
+            <label class="text-slate-400">Goal
+              <select id="riderGoal" class="mt-0.5 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-white">
+                <option value="endurance">Endurance</option>
+                <option value="race">Race / Aero</option>
+                <option value="gravel">Gravel</option>
+                <option value="minivelo">Mini-Velo</option>
+                <option value="rehab">Rehab / Comfort</option>
+              </select>
+            </label>
+            <label class="text-slate-400">Flexibility (1–5): <span id="flexLabel" class="text-white font-semibold">3</span>
+              <input id="riderFlex" type="range" min="1" max="5" value="3" class="mt-2 w-full accent-cyan-400" />
+            </label>
+          </div>
+          <!-- Pain Map -->
+          <div>
+            <div class="text-[11px] text-slate-400 mb-1.5">Pain Map (weights Auto-Optimize solver)</div>
+            <div class="grid grid-cols-2 gap-1.5 text-xs">
+              <label class="flex items-center gap-1.5 bg-slate-900 px-2 py-1.5 rounded border border-slate-800 cursor-pointer"><input type="checkbox" class="pain-cb accent-rose-500" value="lower_back" /> Lower Back</label>
+              <label class="flex items-center gap-1.5 bg-slate-900 px-2 py-1.5 rounded border border-slate-800 cursor-pointer"><input type="checkbox" class="pain-cb accent-rose-500" value="neck_shoulders" /> Neck / Shoulders</label>
+              <label class="flex items-center gap-1.5 bg-slate-900 px-2 py-1.5 rounded border border-slate-800 cursor-pointer"><input type="checkbox" class="pain-cb accent-rose-500" value="hands_numbness" /> Hands Numbness</label>
+              <label class="flex items-center gap-1.5 bg-slate-900 px-2 py-1.5 rounded border border-slate-800 cursor-pointer"><input type="checkbox" class="pain-cb accent-rose-500" value="anterior_knee" /> Anterior Knee</label>
+              <label class="flex items-center gap-1.5 bg-slate-900 px-2 py-1.5 rounded border border-slate-800 cursor-pointer"><input type="checkbox" class="pain-cb accent-rose-500" value="posterior_knee" /> Posterior Knee</label>
+              <label class="flex items-center gap-1.5 bg-slate-900 px-2 py-1.5 rounded border border-slate-800 cursor-pointer"><input type="checkbox" class="pain-cb accent-rose-500" value="saddle_pressure" /> Saddle Pressure</label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Auto-Optimize Output -->
+        <div class="panel p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-emerald-400">Auto-Optimize Fit Recipe</h2>
+            <span id="optStatus" class="text-[11px] text-slate-400">Ready</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2 text-center font-mono">
+            <div class="bg-slate-900 rounded p-2 border border-slate-800">
+              <div class="text-[10px] text-slate-400">Δ SADDLE HEIGHT</div>
+              <div id="dSaddleH" class="text-base font-bold text-white">-- mm</div>
+            </div>
+            <div class="bg-slate-900 rounded p-2 border border-slate-800">
+              <div class="text-[10px] text-slate-400">Δ SADDLE SETBACK</div>
+              <div id="dSetback" class="text-base font-bold text-white">-- mm</div>
+            </div>
+            <div class="bg-slate-900 rounded p-2 border border-slate-800">
+              <div class="text-[10px] text-slate-400">Δ STEM REACH</div>
+              <div id="dStem" class="text-base font-bold text-white">-- mm</div>
+            </div>
+            <div class="bg-slate-900 rounded p-2 border border-slate-800">
+              <div class="text-[10px] text-slate-400">Δ SPACER STACK</div>
+              <div id="dSpacers" class="text-base font-bold text-white">-- mm</div>
+            </div>
+          </div>
+          <ul id="recList" class="text-xs text-slate-300 space-y-1 list-disc pl-4 max-h-36 overflow-y-auto">
+            <li class="text-slate-500">Record a pass or click Auto-Optimize to compute adjustments.</li>
+          </ul>
+        </div>
+
+        <!-- +60m Fatigue-Drift Simulator -->
+        <div class="panel p-3.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-amber-400">+60m Fatigue-Drift Simulator</h2>
+            <label class="flex items-center gap-1.5 text-xs cursor-pointer">
+              <input id="fatigueToggle" type="checkbox" class="accent-amber-400" />
+              <span>Enable</span>
+            </label>
+          </div>
+          <div id="fatigueBox" class="hidden text-xs space-y-1.5 bg-slate-900/80 p-2.5 rounded border border-slate-800">
+            <div class="flex justify-between">
+              <span class="text-slate-400">Breakdown Risk:</span>
+              <span id="fatRisk" class="font-bold text-emerald-400">Low</span>
+            </div>
+            <div class="grid grid-cols-3 gap-1.5 text-[11px] font-mono text-center">
+              <div class="bg-slate-950 p-1.5 rounded">Wobble<br><span id="fatWobble" class="text-white font-semibold">--</span></div>
+              <div class="bg-slate-950 p-1.5 rounded">Torso<br><span id="fatTorso" class="text-white font-semibold">--</span></div>
+              <div class="bg-slate-950 p-1.5 rounded">Shoulder<br><span id="fatShoulder" class="text-white font-semibold">--</span></div>
+            </div>
+            <p id="fatNotes" class="text-[11px] text-slate-300"></p>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: Left vs Right Symmetry & 0-360° Crank Curves -->
+      <div id="tab-symmetry" class="tab-panel hidden flex flex-col gap-3">
+        <div class="panel p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-indigo-400">Left vs. Right Symmetry Pass</h2>
+            <span id="symStatus" class="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-400">Pending</span>
+          </div>
+          <table class="w-full text-xs text-left">
+            <thead class="text-slate-400 border-b border-slate-800">
+              <tr><th class="py-1">Metric</th><th class="py-1">Right</th><th class="py-1">Left</th><th class="py-1">Δ</th></tr>
+            </thead>
+            <tbody class="font-mono">
+              <tr class="border-b border-slate-800/60">
+                <td class="py-1.5 font-sans text-slate-300">Max Knee Ext</td>
+                <td id="symRKnee">--</td><td id="symLKnee">--</td><td id="symDKnee" class="font-bold">--</td>
+              </tr>
+              <tr class="border-b border-slate-800/60">
+                <td class="py-1.5 font-sans text-slate-300">Knee Wobble</td>
+                <td id="symRWob">--</td><td id="symLWob">--</td><td id="symDWob" class="font-bold">--</td>
+              </tr>
+              <tr>
+                <td class="py-1.5 font-sans text-slate-300">Closed Hip</td>
+                <td id="symRHip">--</td><td id="symLHip">--</td><td id="symDHip" class="font-bold">--</td>
+              </tr>
+            </tbody>
+          </table>
+          <div id="symFlags" class="text-xs text-amber-300 space-y-1"></div>
+        </div>
+
+        <!-- Crank-Phase Curve Canvas -->
+        <div class="panel p-3.5 space-y-2">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-cyan-400">Multi-Rev Averaged Knee Angle (0°–360°)</h2>
+          <canvas id="curveCanvas" width="380" height="190" class="w-full bg-slate-950 rounded border border-slate-800"></canvas>
+          <div id="curveMeta" class="text-[11px] text-slate-400 font-mono">Record a pass to inspect 0°–360° CubicSpline curves.</div>
+        </div>
+      </div>
+
+      <!-- TAB 3: Calibration, 4-Click Measure, Frame Matcher & Sim Controls -->
+      <div id="tab-calibrate" class="tab-panel hidden flex flex-col gap-3">
+        <!-- 4-Click Bike Measurement -->
+        <div class="panel p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-cyan-400">Bike Baseline Measurement</h2>
+            <button id="btnStartMeasure" class="px-2.5 py-1 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-[11px]">Start 5-Click</button>
+          </div>
+          <p class="text-[11px] text-slate-400">Click BB → Saddle → Handlebar → Front Axle → Rear Axle directly on the viewport.</p>
+          <div class="flex items-center gap-2 text-xs">
+            <input id="knownWheelbase" type="number" placeholder="Fallback Wheelbase mm (e.g. 990)" class="flex-1 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white" />
+            <button id="btnClearMeasure" class="px-2 py-1 rounded bg-slate-800 text-slate-300 text-[11px]">Reset</button>
+          </div>
+          <div class="grid grid-cols-2 gap-1.5 text-xs font-mono">
+            <div class="bg-slate-900 p-2 rounded">Saddle H: <span id="measSaddleH" class="text-white font-semibold">--</span></div>
+            <div class="bg-slate-900 p-2 rounded">Setback: <span id="measSetback" class="text-white font-semibold">--</span></div>
+            <div class="bg-slate-900 p-2 rounded">Stack: <span id="measStack" class="text-white font-semibold">--</span></div>
+            <div class="bg-slate-900 p-2 rounded">Reach: <span id="measReach" class="text-white font-semibold">--</span></div>
+            <div class="bg-slate-900 p-2 rounded col-span-2">Wheelbase: <span id="measWb" class="text-cyan-300 font-semibold">--</span></div>
+          </div>
+        </div>
+
+        <!-- Checkerboard D2C Calibration -->
+        <div class="panel p-3.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300">9×6 Checkerboard D2C Calibration</h2>
+            <span id="cbProgress" class="text-xs font-mono text-cyan-400">0 / 12</span>
+          </div>
+          <div class="flex gap-2">
+            <button id="btnCbCapture" class="flex-1 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white">Capture Pair</button>
+            <button id="btnCbReset" class="px-3 py-1.5 rounded bg-slate-900 border border-slate-700 text-xs text-slate-400">Reset</button>
+          </div>
+          <div id="cbMsg" class="text-[11px] text-slate-400">Hold 9×6 (25mm) checkerboard in view and capture 12 pairs.</div>
+        </div>
+
+        <!-- New-Bike Frame Matcher -->
+        <div class="panel p-3.5 space-y-2.5">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-emerald-400">New-Bike Frame Matcher</h2>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <label class="text-slate-400">Eff. Stack (mm)
+              <input id="fmStack" type="number" value="615" class="mt-0.5 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white font-mono" />
+            </label>
+            <label class="text-slate-400">Eff. Reach (mm)
+              <input id="fmReach" type="number" value="480" class="mt-0.5 w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white font-mono" />
+            </label>
+          </div>
+          <div class="flex gap-2">
+            <select id="fmTarget" class="flex-1 bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-xs text-white"></select>
+            <button id="btnFrameMatch" class="px-3 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs">Match</button>
+          </div>
+          <div id="fmResult" class="text-xs bg-slate-900 p-2.5 rounded border border-slate-800 hidden space-y-1"></div>
+        </div>
+
+        <!-- Simulation Controls (Visible in SIMULATION_MODE) -->
+        <div id="simControls" class="panel p-3.5 space-y-2 hidden">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-amber-300">Simulation Controls (Test Adjustments)</h2>
+          <div class="space-y-1.5 text-xs">
+            <label class="flex justify-between text-slate-300">Virtual Saddle Δ: <span id="simSaddleVal" class="font-mono">0 mm</span></label>
+            <input id="simSaddleSlider" type="range" min="-30" max="30" value="0" class="w-full accent-amber-400" />
+            <label class="flex justify-between text-slate-300">Virtual Reach Δ: <span id="simReachVal" class="font-mono">0 mm</span></label>
+            <input id="simReachSlider" type="range" min="-30" max="30" value="0" class="w-full accent-amber-400" />
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    const state = {
+      ws: null,
+      showDepth: false,
+      riderId: null,
+      bikeId: null,
+      lastSessionId: null,
+      lastRecordedMetrics: null,
+      lastLiveAngles: null,
+      lastKp2d: null,
+      measuring: false,
+      measureSteps: ["bb", "saddle", "handlebar", "front_axle", "rear_axle"],
+      measureLabels: {
+        bb: "Bottom Bracket (BB)",
+        saddle: "Saddle Top Center",
+        handlebar: "Handlebar Tops/Hoods",
+        front_axle: "Front Wheel Axle",
+        rear_axle: "Rear Wheel Axle",
+      },
+      measureClicks: [],
+      lastFatigue: null,
+    };
+
+    const canvas = document.getElementById("liveCanvas");
+    const ctx = canvas.getContext("2d");
+    const imgObj = new Image();
+
+    // --- Tabs ---
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => {
+          b.classList.remove("tab-active");
+          b.classList.add("tab-idle");
+        });
+        btn.classList.remove("tab-idle");
+        btn.classList.add("tab-active");
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
+        document.getElementById("tab-" + btn.dataset.tab).classList.remove("hidden");
+      });
+    });
+
+    // --- Skeleton Drawing ---
+    const BONES = [
+      ["hip", "knee"], ["knee", "ankle"], ["ankle", "foot"],
+      ["hip", "shoulder"], ["shoulder", "elbow"], ["elbow", "wrist"],
+    ];
+
+    function drawSkeleton(kp2d, lockStatus, isGhost = false) {
+      if (!kp2d) return;
+      ctx.save();
+      if (isGhost) {
+        ctx.strokeStyle = "rgba(192, 132, 252, 0.72)";
+        ctx.lineWidth = 3;
+        ctx.setLineDash([7, 5]);
+      } else {
+        ctx.strokeStyle = "rgba(34, 211, 238, 0.9)";
+        ctx.lineWidth = 3;
+        ctx.setLineDash([]);
+      }
+      for (const [a, b] of BONES) {
+        if (kp2d[a] && kp2d[b]) {
+          ctx.beginPath();
+          ctx.moveTo(kp2d[a][0], kp2d[a][1]);
+          ctx.lineTo(kp2d[b][0], kp2d[b][1]);
+          ctx.stroke();
+        }
+      }
+      if (!isGhost) {
+        for (const [joint, pt] of Object.entries(kp2d)) {
+          const st = (lockStatus && lockStatus[joint]) || "MARKERLESS";
+          let col = "#38bdf8";
+          if (st === "LOCKED") col = "#22c55e";
+          else if (st === "INTERPOLATED") col = "#f59e0b";
+          else if (st === "FALLBACK") col = "#ef4444";
+          ctx.beginPath();
+          ctx.arc(pt[0], pt[1], 6, 0, Math.PI * 2);
+          ctx.fillStyle = col;
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = "#0f172a";
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawMeasureClicks() {
+      ctx.save();
+      for (const c of state.measureClicks) {
+        ctx.beginPath();
+        ctx.arc(c.u, c.v, 7, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(251, 191, 36, 0.9)";
+        ctx.fill();
+        ctx.font = "bold 11px monospace";
+        ctx.fillStyle = "#fef08a";
+        ctx.fillText(c.name.toUpperCase(), c.u + 9, c.v - 6);
+      }
+      ctx.restore();
+    }
+
+    // --- WebSocket Live Stream ---
+    function connectWS() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${location.host}/ws/live`);
+      state.ws = ws;
+      ws.onmessage = (ev) => {
+        const d = JSON.parse(ev.data);
+        state.lastLiveAngles = d.angles;
+        state.lastKp2d = d.keypoints_2d;
+
+        const srcB64 = state.showDepth ? d.depth_b64 : d.frame_b64;
+        if (srcB64) {
+          imgObj.onload = () => {
+            ctx.drawImage(imgObj, 0, 0, canvas.width, canvas.height);
+            if (d.baseline_skeleton_2d) {
+              drawSkeleton(d.baseline_skeleton_2d, null, true);
+              document.getElementById("ghostBadge").classList.remove("hidden");
+            } else {
+              document.getElementById("ghostBadge").classList.add("hidden");
+            }
+            drawSkeleton(d.keypoints_2d, d.lock_status, false);
+            drawMeasureClicks();
+          };
+          imgObj.src = "data:image/jpeg;base64," + srcB64;
+        }
+
+        // Update diagnostics
+        const diag = d.diagnostics || {};
+        document.getElementById("fpsVal").textContent = (diag.fps ?? 0).toFixed(1);
+        document.getElementById("distVal").textContent = `${Math.round(diag.median_depth_mm || 0)} mm`;
+        document.getElementById("lockSummary").textContent = `${diag.locked_count || 0}/${diag.total_stickers || 6} Locked`;
+        document.getElementById("sideBadge").textContent = `${(diag.side || "right").toUpperCase()} SIDE`;
+
+        const dot = document.getElementById("distDot");
+        dot.className = "w-2.5 h-2.5 rounded-full " + (
+          diag.distance_status === "GREEN" ? "bg-emerald-400" :
+          diag.distance_status === "AMBER" ? "bg-amber-400" : "bg-rose-500"
+        );
+
+        if (diag.simulation_mode) {
+          document.getElementById("simBadge").classList.remove("hidden");
+          document.getElementById("simControls").classList.remove("hidden");
+        }
+
+        // Update live angle cards (keep recorded BDC/TDC if recently recorded? Show live + tag)
+        const a = d.angles || {};
+        if (!state.lastRecordedMetrics) {
+          if (a.knee_angle !== undefined) document.getElementById("mKnee").textContent = `${a.knee_angle.toFixed(1)}°`;
+          if (a.hip_angle !== undefined) document.getElementById("mHip").textContent = `${a.hip_angle.toFixed(1)}°`;
+          if (a.torso_angle !== undefined) document.getElementById("mTorso").textContent = `${a.torso_angle.toFixed(1)}°`;
+          if (a.shoulder_flexion !== undefined) document.getElementById("mShoulder").textContent = `${a.shoulder_flexion.toFixed(1)}°`;
+          if (a.elbow_flexion !== undefined) document.getElementById("mElbow").textContent = `${a.elbow_flexion.toFixed(1)}°`;
+          if (a.kops_mm !== undefined) document.getElementById("mKops").textContent = `${a.kops_mm >= 0 ? "+" : ""}${a.kops_mm.toFixed(1)} mm`;
+          if (a.lateral_knee_offset_mm !== undefined) document.getElementById("mWobble").textContent = `${Math.abs(a.lateral_knee_offset_mm).toFixed(1)} mm`;
+        }
+        if (d.baseline_deltas && d.baseline_deltas.torso_angle !== undefined) {
+          const dt = d.baseline_deltas.torso_angle;
+          document.getElementById("mTorsoDelta").textContent = `(${dt >= 0 ? "+" : ""}${dt}°)`;
+        } else {
+          document.getElementById("mTorsoDelta").textContent = "";
+        }
+        if (d.aero_cda !== undefined) {
+          document.getElementById("mCda").textContent = `${d.aero_cda.toFixed(3)} m²`;
+          const pw = d.aero_power_delta_w || 0;
+          document.getElementById("mAeroW").textContent = `${pw >= 0 ? "+" : ""}${pw.toFixed(1)} W vs Ref`;
+        }
+      };
+      ws.onclose = () => setTimeout(connectWS, 1500);
+    }
+
+    // --- Camera Config Controls ---
+    async function postCameraConfig(body) {
+      await fetch("/api/camera/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    }
+    document.getElementById("trackingMode").addEventListener("change", (e) => postCameraConfig({ mode: e.target.value }));
+    document.getElementById("stickerColor").addEventListener("change", (e) => postCameraConfig({ sticker_color: e.target.value }));
+    document.getElementById("depthMaskToggle").addEventListener("change", (e) => postCameraConfig({ depth_mask_enabled: e.target.checked }));
+    document.getElementById("toggleDepthView").addEventListener("click", (e) => {
+      state.showDepth = !state.showDepth;
+      e.target.textContent = state.showDepth ? "View: Depth" : "View: RGB";
+    });
+    document.getElementById("riderFlex").addEventListener("input", (e) => {
+      document.getElementById("flexLabel").textContent = e.target.value;
+    });
+
+    // Simulation Sliders
+    document.getElementById("simSaddleSlider").addEventListener("input", (e) => {
+      const v = Number(e.target.value);
+      document.getElementById("simSaddleVal").textContent = `${v >= 0 ? "+" : ""}${v} mm`;
+      state.lastRecordedMetrics = null;
+      postCameraConfig({ sim_saddle_delta_mm: v });
+    });
+    document.getElementById("simReachSlider").addEventListener("input", (e) => {
+      const v = Number(e.target.value);
+      document.getElementById("simReachVal").textContent = `${v >= 0 ? "+" : ""}${v} mm`;
+      state.lastRecordedMetrics = null;
+      postCameraConfig({ sim_reach_delta_mm: v });
+    });
+
+    // --- Rider & Bike Persistence ---
+    function getPainPoints() {
+      return Array.from(document.querySelectorAll(".pain-cb:checked")).map((el) => el.value);
+    }
+
+    async function ensureRiderAndBike() {
+      if (state.riderId && state.bikeId) return;
+      const rRes = await fetch("/api/riders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: document.getElementById("riderName").value || "Alex Rider",
+          goal: document.getElementById("riderGoal").value,
+          flexibility_score: Number(document.getElementById("riderFlex").value),
+          pain_points: getPainPoints(),
+        }),
+      });
+      const rider = await rRes.json();
+      state.riderId = rider.id;
+      const bRes = await fetch("/api/bikes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rider_id: rider.id, label: "Primary Road Bike" }),
+      });
+      const bike = await bRes.json();
+      state.bikeId = bike.id;
+    }
+
+    document.getElementById("btnSaveRider").addEventListener("click", async () => {
+      state.riderId = null;
+      state.bikeId = null;
+      await ensureRiderAndBike();
+      document.getElementById("optStatus").textContent = `Saved Rider #${state.riderId}`;
+    });
+
+    // --- Multi-Revolution Recording ---
+    async function recordPass(side) {
+      await ensureRiderAndBike();
+      const duration = Number(document.getElementById("recDuration").value);
+      const overlay = document.getElementById("recOverlay");
+      const recText = document.getElementById("recText");
+      overlay.classList.remove("hidden");
+      let rem = duration;
+      recText.textContent = `Recording ${side.toUpperCase()} pass (${rem}s)...`;
+      const timer = setInterval(() => {
+        rem = Math.max(0, rem - 1);
+        recText.textContent = `Recording ${side.toUpperCase()} pass (${rem}s)...`;
+      }, 1000);
+
+      try {
+        const res = await fetch("/api/session/record", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            duration_s: duration,
+            side,
+            rider_id: state.riderId,
+            bike_id: state.bikeId,
+          }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        state.lastSessionId = data.session_id;
+        state.lastRecordedMetrics = data.metrics;
+        document.getElementById("btnExportReport").disabled = false;
+
+        // Populate averaged metrics
+        const m = data.metrics;
+        document.getElementById("mKnee").textContent = `${m.max_knee_ext.toFixed(1)}°`;
+        document.getElementById("mKneeSub").textContent = "BDC avg";
+        document.getElementById("mHip").textContent = `${m.closed_hip_angle.toFixed(1)}°`;
+        document.getElementById("mHipSub").textContent = "TDC avg";
+        document.getElementById("mTorso").textContent = `${m.torso_angle.toFixed(1)}°`;
+        document.getElementById("mShoulder").textContent = `${m.shoulder_flexion.toFixed(1)}°`;
+        document.getElementById("mElbow").textContent = `${m.elbow_flexion.toFixed(1)}°`;
+        document.getElementById("mKops").textContent = `${m.kops_mm >= 0 ? "+" : ""}${m.kops_mm.toFixed(1)} mm`;
+        document.getElementById("mWobble").textContent = `${m.lateral_knee_wobble_mm.toFixed(1)} mm`;
+
+        drawCurveChart(data.crank_angles_deg, data.curves.knee_angle);
+        document.getElementById("curveMeta").textContent =
+          `${data.revolutions_detected} revs · ${data.avg_cadence_rpm} RPM · ${data.frames_accepted}/${data.frames_captured} frames accepted`;
+
+        await refreshSymmetry();
+        await runOptimize();
+      } catch (err) {
+        alert("Recording failed: " + err.message);
+      } finally {
+        clearInterval(timer);
+        overlay.classList.add("hidden");
+      }
+    }
+
+    document.getElementById("btnRecRight").addEventListener("click", () => recordPass("right"));
+    document.getElementById("btnRecLeft").addEventListener("click", () => recordPass("left"));
+
+    // --- Baseline Ghost ---
+    document.getElementById("btnSaveBaseline").addEventListener("click", async () => {
+      const metrics = state.lastRecordedMetrics || state.lastLiveAngles;
+      if (!metrics) return;
+      await fetch("/api/session/baseline", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: state.lastSessionId,
+          metrics,
+          skeleton_2d: state.lastKp2d,
+        }),
+      });
+    });
+
+    document.getElementById("btnClearBaseline").addEventListener("click", async () => {
+      await fetch("/api/session/baseline", { method: "DELETE" });
+    });
+
+    // --- Auto-Optimize & Fatigue ---
+    async function runOptimize() {
+      const metrics = state.lastRecordedMetrics || {
+        max_knee_ext: (state.lastLiveAngles && state.lastLiveAngles.knee_angle) || 144,
+        closed_hip_angle: (state.lastLiveAngles && state.lastLiveAngles.hip_angle) || 52,
+        torso_angle: (state.lastLiveAngles && state.lastLiveAngles.torso_angle) || 40,
+        shoulder_flexion: (state.lastLiveAngles && state.lastLiveAngles.shoulder_flexion) || 85,
+        elbow_flexion: (state.lastLiveAngles && state.lastLiveAngles.elbow_flexion) || 158,
+        kops_mm: (state.lastLiveAngles && state.lastLiveAngles.kops_mm) || 0,
+        lateral_knee_wobble_mm: 4.5,
+      };
+      const res = await fetch("/api/solver/optimize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          metrics,
+          pain_points: getPainPoints(),
+          goal: document.getElementById("riderGoal").value,
+          flexibility_score: Number(document.getElementById("riderFlex").value),
+          session_id: state.lastSessionId,
+        }),
+      });
+      const d = await res.json();
+      const fmt = (v) => `${v > 0 ? "+" : ""}${v} mm`;
+      document.getElementById("dSaddleH").textContent = fmt(d.delta_saddle_h);
+      document.getElementById("dSetback").textContent = fmt(d.delta_setback);
+      document.getElementById("dStem").textContent = fmt(d.delta_stem);
+      document.getElementById("dSpacers").textContent = fmt(d.delta_spacers);
+      document.getElementById("optStatus").textContent = "Updated";
+
+      const ul = document.getElementById("recList");
+      ul.innerHTML = d.recommendations.map((r) => `<li>${r}</li>`).join("");
+
+      state.lastFatigue = d.fatigue_simulation;
+      renderFatigue();
+    }
+
+    function renderFatigue() {
+      const enabled = document.getElementById("fatigueToggle").checked;
+      const box = document.getElementById("fatigueBox");
+      if (!enabled || !state.lastFatigue) {
+        box.classList.add("hidden");
+        return;
+      }
+      box.classList.remove("hidden");
+      const f = state.lastFatigue;
+      const riskEl = document.getElementById("fatRisk");
+      riskEl.textContent = f.risk_level;
+      riskEl.className = "font-bold " + (
+        f.risk_level === "High" ? "text-rose-400" :
+        f.risk_level === "Moderate" ? "text-amber-400" : "text-emerald-400"
+      );
+      document.getElementById("fatWobble").textContent = `${f.projected_knee_wobble_mm} mm`;
+      document.getElementById("fatTorso").textContent = `${f.projected_torso_angle}°`;
+      document.getElementById("fatShoulder").textContent = `${f.projected_shoulder_flexion}°`;
+      document.getElementById("fatNotes").textContent = (f.notes || []).join(" ");
+    }
+
+    document.getElementById("btnOptimize").addEventListener("click", runOptimize);
+    document.getElementById("fatigueToggle").addEventListener("change", () => {
+      if (!state.lastFatigue) runOptimize();
+      else renderFatigue();
+    });
+
+    // --- Export PDF Report ---
+    document.getElementById("btnExportReport").addEventListener("click", () => {
+      if (state.lastSessionId) {
+        window.open(`/api/report/${state.lastSessionId}`, "_blank");
+      }
+    });
+
+    // --- Symmetry Refresh ---
+    async function refreshSymmetry() {
+      const res = await fetch("/api/symmetry/latest");
+      const d = await res.json();
+      if (d.right) {
+        document.getElementById("symRKnee").textContent = `${d.right.max_knee_ext}°`;
+        document.getElementById("symRWob").textContent = `${d.right.lateral_knee_wobble_mm}mm`;
+        document.getElementById("symRHip").textContent = `${d.right.closed_hip_angle}°`;
+      }
+      if (d.left) {
+        document.getElementById("symLKnee").textContent = `${d.left.max_knee_ext}°`;
+        document.getElementById("symLWob").textContent = `${d.left.lateral_knee_wobble_mm}mm`;
+        document.getElementById("symLHip").textContent = `${d.left.closed_hip_angle}°`;
+      }
+      if (d.comparison) {
+        const c = d.comparison;
+        document.getElementById("symDKnee").textContent = `${c.knee_bdc_diff_deg}°`;
+        document.getElementById("symDWob").textContent = `${c.wobble_diff_mm}mm`;
+        document.getElementById("symDHip").textContent = `${c.hip_diff_deg}°`;
+        const st = document.getElementById("symStatus");
+        st.textContent = c.asymmetric ? "ASYMMETRY FLAGGED" : "BALANCED";
+        st.className = "text-[11px] px-2 py-0.5 rounded font-semibold " + (
+          c.asymmetric ? "bg-rose-500/20 text-rose-300" : "bg-emerald-500/20 text-emerald-300"
+        );
+        document.getElementById("symFlags").innerHTML = c.flags.map((f) => `<div>⚠ ${f}</div>`).join("");
+      }
+    }
+
+    // --- 0-360° Curve Chart ---
+    function drawCurveChart(angles, values) {
+      const c = document.getElementById("curveCanvas");
+      const g = c.getContext("2d");
+      g.clearRect(0, 0, c.width, c.height);
+      if (!angles || !values || !values.length) return;
+      const pad = 28;
+      const w = c.width - pad * 2;
+      const h = c.height - pad * 2;
+      const minV = Math.min(60, ...values);
+      const maxV = Math.max(160, ...values);
+
+      // Optimal BDC band (140-150 deg)
+      const y150 = pad + h * (1 - (150 - minV) / (maxV - minV));
+      const y140 = pad + h * (1 - (140 - minV) / (maxV - minV));
+      g.fillStyle = "rgba(16, 185, 129, 0.16)";
+      g.fillRect(pad, y150, w, y140 - y150);
+
+      // Grid lines
+      g.strokeStyle = "#1e293b";
+      g.lineWidth = 1;
+      for (const deg of [0, 90, 180, 270, 360]) {
+        const x = pad + (deg / 360) * w;
+        g.beginPath(); g.moveTo(x, pad); g.lineTo(x, pad + h); g.stroke();
+        g.fillStyle = "#64748b"; g.font = "10px monospace";
+        g.fillText(`${deg}°`, x - 8, c.height - 8);
+      }
+
+      // Curve
+      g.strokeStyle = "#22d3ee";
+      g.lineWidth = 2.5;
+      g.beginPath();
+      angles.forEach((deg, i) => {
+        const x = pad + (deg / 360) * w;
+        const y = pad + h * (1 - (values[i] - minV) / (maxV - minV));
+        if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      });
+      g.stroke();
+    }
+
+    // --- 5-Click Bike Baseline Measurement ---
+    document.getElementById("btnStartMeasure").addEventListener("click", () => {
+      state.measuring = true;
+      state.measureClicks = [];
+      document.getElementById("measureBanner").classList.remove("hidden");
+      document.getElementById("measurePrompt").textContent = state.measureLabels[state.measureSteps[0]];
+    });
+
+    document.getElementById("btnClearMeasure").addEventListener("click", () => {
+      state.measuring = false;
+      state.measureClicks = [];
+      document.getElementById("measureBanner").classList.add("hidden");
+    });
+
+    canvas.addEventListener("click", async (ev) => {
+      if (!state.measuring) return;
+      const rect = canvas.getBoundingClientRect();
+      const u = ((ev.clientX - rect.left) / rect.width) * canvas.width;
+      const v = ((ev.clientY - rect.top) / rect.height) * canvas.height;
+      const stepName = state.measureSteps[state.measureClicks.length];
+      state.measureClicks.push({ name: stepName, u, v });
+
+      if (state.measureClicks.length < state.measureSteps.length) {
+        const nextName = state.measureSteps[state.measureClicks.length];
+        document.getElementById("measurePrompt").textContent = state.measureLabels[nextName];
+      } else {
+        state.measuring = false;
+        document.getElementById("measureBanner").classList.add("hidden");
+        const wbVal = Number(document.getElementById("knownWheelbase").value) || null;
+        const res = await fetch("/api/calibration/measure", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clicks: state.measureClicks,
+            known_wheelbase_mm: wbVal,
+            bike_id: state.bikeId,
+          }),
+        });
+        const d = await res.json();
+        document.getElementById("measSaddleH").textContent = d.saddle_height_mm ? `${d.saddle_height_mm} mm` : "--";
+        document.getElementById("measSetback").textContent = d.saddle_setback_mm ? `${d.saddle_setback_mm} mm` : "--";
+        document.getElementById("measStack").textContent = d.stack_mm ? `${d.stack_mm} mm` : "--";
+        document.getElementById("measReach").textContent = d.reach_mm ? `${d.reach_mm} mm` : "--";
+        document.getElementById("measWb").textContent = d.wheelbase_mm ? `${d.wheelbase_mm} mm` : "--";
+        if (d.stack_mm) document.getElementById("fmStack").value = Math.round(d.stack_mm);
+        if (d.reach_mm) document.getElementById("fmReach").value = Math.round(d.reach_mm);
+      }
+    });
+
+    // --- Checkerboard Calibration ---
+    document.getElementById("btnCbCapture").addEventListener("click", async () => {
+      const res = await fetch("/api/calibration/checkerboard/capture", { method: "POST" });
+      const d = await res.json();
+      document.getElementById("cbProgress").textContent = `${d.captured_pairs} / ${d.target_pairs}`;
+      document.getElementById("cbMsg").textContent = d.calibrated
+        ? `Calibrated! Reprojection RMS: ${d.reprojection_error?.toFixed(3)} px`
+        : (d.board_detected ? "Checkerboard pair captured." : "No 9×6 checkerboard detected in current frame.");
+    });
+    document.getElementById("btnCbReset").addEventListener("click", async () => {
+      await fetch("/api/calibration/checkerboard/reset", { method: "POST" });
+      document.getElementById("cbProgress").textContent = "0 / 12";
+      document.getElementById("cbMsg").textContent = "Calibration buffer cleared.";
+    });
+
+    // --- Frame Matcher ---
+    async function loadFrameCatalog() {
+      const res = await fetch("/api/frames/catalog");
+      const list = await res.json();
+      const sel = document.getElementById("fmTarget");
+      sel.innerHTML = list.map((f) => `<option value="${f.name}">${f.name} (S:${f.stack_mm} / R:${f.reach_mm})</option>`).join("");
+    }
+
+    document.getElementById("btnFrameMatch").addEventListener("click", async () => {
+      const s = document.getElementById("fmStack").value;
+      const r = document.getElementById("fmReach").value;
+      const t = encodeURIComponent(document.getElementById("fmTarget").value);
+      const res = await fetch(`/api/frames/match?eff_stack=${s}&eff_reach=${r}&target_frame=${t}`);
+      const d = await res.json();
+      const box = document.getElementById("fmResult");
+      box.classList.remove("hidden");
+      const badgeCol = d.status === "OPTIMAL" ? "text-emerald-400" : d.status === "WARNING" ? "text-amber-400" : "text-rose-400";
+      box.innerHTML = `
+        <div class="flex justify-between font-semibold"><span>${d.target_frame}</span><span class="${badgeCol}">${d.status}</span></div>
+        <div class="font-mono text-slate-200">Spacers: <b>${d.spacers_mm} mm</b> · Stem: <b>${d.stem_mm} mm</b></div>
+        ${d.warnings.length ? `<div class="text-amber-300 text-[11px]">${d.warnings.join("<br>")}</div>` : `<div class="text-emerald-300 text-[11px]">Fits cleanly within 0–40 mm spacers and 70–130 mm stem range.</div>`}
+      `;
+    });
+
+    // Boot
+    loadFrameCatalog();
+    connectWS();
+  </script>
+</body>
+</html>
